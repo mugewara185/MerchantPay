@@ -2,6 +2,10 @@ import mongoose from "mongoose";
 
 import { connectToDatabase } from "@/lib/db/mongoose";
 import {
+  PaymentEventModel,
+  type PaymentEventDocument,
+} from "@/modules/payments/payment-event.model";
+import {
   PaymentModel,
   type PaymentDocument,
   type PaymentMethod,
@@ -63,6 +67,49 @@ export async function findPaymentByCheckoutTokenHash(
 ): Promise<PaymentDocument | null> {
   await connectToDatabase();
   return PaymentModel.findOne({ checkoutTokenHash }).lean();
+}
+
+export async function findPaymentByProviderReference(
+  provider: string,
+  providerReference: string,
+): Promise<PaymentDocument | null> {
+  await connectToDatabase();
+  return PaymentModel.findOne({ provider, providerReference }).lean();
+}
+
+export async function findPaymentEventByProviderEventId(
+  provider: string,
+  providerEventId: string,
+): Promise<PaymentEventDocument | null> {
+  await connectToDatabase();
+  return PaymentEventModel.findOne({ provider, providerEventId }).lean();
+}
+
+export interface CreatePaymentEventData {
+  paymentId: string;
+  orderId: string;
+  provider: string;
+  providerEventId: string;
+  providerReference: string;
+  previousStatus: PaymentStatus;
+  newStatus: PaymentStatus;
+  verificationResult: "VERIFIED";
+  providerStatus: string;
+  confirmedAt: Date;
+  metadata?: Record<string, unknown>;
+}
+
+export async function createPaymentEventRecord(
+  data: CreatePaymentEventData,
+): Promise<PaymentEventDocument> {
+  await connectToDatabase();
+  const created = await PaymentEventModel.create(data);
+  return created.toObject();
+}
+
+export async function deletePaymentEventById(eventId: string): Promise<void> {
+  await connectToDatabase();
+  await PaymentEventModel.deleteOne({ _id: eventId });
 }
 
 export async function findPendingPaymentByOrderId(

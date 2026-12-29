@@ -17,7 +17,13 @@ import {
   getPaymentById as fetchPaymentById,
   getPublicCheckoutByToken,
   listPaymentsForOrder,
+  processProviderWebhook,
 } from "@/modules/payments/payment.service";
+
+function withNoStore(response: Response): Response {
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
 
 async function parseOptionalPaymentBody(request: Request) {
   const rawText = await request.text();
@@ -77,7 +83,24 @@ export async function getPublicCheckout(token: string): Promise<Response> {
   try {
     const params = checkoutTokenParamSchema.parse({ token });
     const checkout = await getPublicCheckoutByToken(params.token);
-    return ok(checkout);
+    return withNoStore(ok(checkout));
+  } catch (error) {
+    return withNoStore(handleApiError(error));
+  }
+}
+
+export async function postMockPaymentWebhook(
+  request: Request,
+): Promise<Response> {
+  try {
+    const rawBody = await request.text();
+    const headers: Record<string, string | undefined> = {};
+    request.headers.forEach((value, key) => {
+      headers[key] = value;
+    });
+
+    const result = await processProviderWebhook("mock", headers, rawBody);
+    return ok(result);
   } catch (error) {
     return handleApiError(error);
   }

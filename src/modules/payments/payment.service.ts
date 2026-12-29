@@ -1,6 +1,12 @@
 import mongoose from "mongoose";
 
-import { ConflictError, GoneError, NotFoundError } from "@/lib/api/errors";
+import {
+  AppError,
+  ConflictError,
+  GoneError,
+  NotFoundError,
+  ValidationError,
+} from "@/lib/api/errors";
 import { getEnv } from "@/lib/env";
 import { DEFAULT_CURRENCY } from "@/lib/money/sgd";
 import {
@@ -19,11 +25,16 @@ import type {
   PaymentStatus,
 } from "@/modules/payments/payment.model";
 import {
+  createPaymentEventRecord,
   createPaymentRecord,
+  deletePaymentEventById,
   findPaymentByCheckoutTokenHash,
   findPaymentById,
+  findPaymentByProviderReference,
+  findPaymentEventByProviderEventId,
   findPaymentsByOrderPaginated,
   findPendingPaymentByOrderId,
+  updatePaymentStatusConditionally,
 } from "@/modules/payments/payment.repository";
 import type {
   CreatedPaymentDto,
@@ -276,5 +287,154 @@ export async function listPaymentsForOrder(
   return {
     items: items.map(mapPaymentToDto),
     pagination: buildPaginationMeta(query.page, query.limit, total),
+  };
+}
+
+export interface WebhookProcessingResult {
+  processed: boolean;
+  duplicate: boolean;
+  eventId: string;
+  paymentId: string;
+  providerReference: string;
+  previousStatus?: PaymentStatus;
+  status: PaymentStatus;
+  confirmedAt: string;
+}
+
+export async function processProviderWebhook(
+  providerId: string,
+  headers: Record<string, string | undefined>,
+  rawBody: string,
+): Promise<WebhookProcessingResult> {
+  const provider = getConfiguredPaymentProvider(providerId);
+  const verification = await provider.verifyWebhookNotification({
+    headers,
+    rawBody,
+  });
+
+  if (!verification.verified) {
+    throw new AppError(
+      401,
+      "INVALID_WEBHOOK_SIGNATURE",
+      verification.reason ?? "Webhook verification failed",
+    );
+  }
+
+  if (
+    !verification.eventId ||
+    !verification.providerReference ||
+    !verification.mappedStatus ||
+    !verification.providerStatus
+  ) {
+    throw new ValidationError("Verified webhook missing required event fields");
+  }
+
+  const existingEvent = await findPaymentEventByProviderEventId(
+    provider.providerId,
+    verification.eventId,
+  );
+  if (existingEvent) {
+    return {
+      processed: false,
+      duplicate: true,
+      eventId: existingEvent.providerEventId,
+      paymentId: existingEvent.paymentId.toString(),
+      providerReference: existingEvent.providerReference,
+      previousStatus: existingEvent.previousStatus,
+      status: existingEvent.newStatus,
+      confirmedAt: new Date(existingEvent.confirmedAt).toISOString(),
+    };
+  }
+
+  const payment = await findPaymentByProviderReference(
+    provider.providerId,
+    verification.providerReference,
+  );
+  if (!payment) {
+    throw new NotFoundError("Payment not found for provider reference");
+  }
+
+  if (
+    verification.amountCents !== undefined &&
+    verification.amountCents !== payment.amountCents
+  ) {
+    throw new ConflictError(
+      "Webhook amount does not match persisted payment amount",
+      {
+        expectedAmountCents: payment.amountCents,
+        receivedAmountCents: verification.amountCents,
+      },
+    );
+  }
+
+  assertValidPaymentStatusTransition(payment.status, verification.mappedStatus);
+
+  const confirmedAt = verification.paidAt ?? new Date();
+  let createdEventId: string;
+
+  try {
+    const createdEvent = await createPaymentEventRecord({
+      paymentId: payment._id.toString(),
+      orderId: payment.orderId.toString(),
+      provider: provider.providerId,
+      providerEventId: verification.eventId,
+      providerReference: verification.providerReference,
+      previousStatus: payment.status,
+      newStatus: verification.mappedStatus,
+      verificationResult: "VERIFIED",
+      providerStatus: verification.providerStatus,
+      confirmedAt,
+      metadata: verification.metadata,
+    });
+    createdEventId = createdEvent._id.toString();
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      const concurrentEvent = await findPaymentEventByProviderEventId(
+        provider.providerId,
+        verification.eventId,
+      );
+      if (concurrentEvent) {
+        return {
+          processed: false,
+          duplicate: true,
+          eventId: concurrentEvent.providerEventId,
+          paymentId: concurrentEvent.paymentId.toString(),
+          providerReference: concurrentEvent.providerReference,
+          previousStatus: concurrentEvent.previousStatus,
+          status: concurrentEvent.newStatus,
+          confirmedAt: new Date(concurrentEvent.confirmedAt).toISOString(),
+        };
+      }
+      throw new ConflictError("Duplicate webhook event already processed");
+    }
+    throw error;
+  }
+
+  const updatedPayment = await updatePaymentStatusConditionally(
+    payment._id.toString(),
+    payment.status,
+    verification.mappedStatus,
+    {
+      providerStatus: verification.providerStatus,
+      ...(verification.mappedStatus === "PAID" ? { paidAt: confirmedAt } : {}),
+    },
+  );
+
+  if (!updatedPayment) {
+    await deletePaymentEventById(createdEventId);
+    throw new ConflictError(
+      `Payment status changed concurrently before ${verification.mappedStatus} could be applied`,
+    );
+  }
+
+  return {
+    processed: true,
+    duplicate: false,
+    eventId: verification.eventId,
+    paymentId: updatedPayment._id.toString(),
+    providerReference: updatedPayment.providerReference,
+    previousStatus: payment.status,
+    status: updatedPayment.status,
+    confirmedAt: confirmedAt.toISOString(),
   };
 }

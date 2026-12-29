@@ -40,8 +40,14 @@ export interface VerifyWebhookNotificationInput {
 export interface VerifyWebhookNotificationResult {
   verified: boolean;
   provider: string;
+  eventId?: string;
   providerReference?: string;
   providerStatus?: string;
+  mappedStatus?: PaymentStatus;
+  amountCents?: number;
+  currency?: string;
+  paidAt?: Date;
+  metadata?: Record<string, unknown>;
   reason?: string;
 }
 

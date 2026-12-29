@@ -10,6 +10,10 @@ const envSchema = z.object({
     .default("mongodb://127.0.0.1:27017/merchantpay"),
   APP_BASE_URL: z.string().url().default("http://localhost:3000"),
   PAYMENT_PROVIDER: z.enum(["mock"]).default("mock"),
+  MOCK_WEBHOOK_SECRET: z
+    .string()
+    .min(8)
+    .default("merchantpay-mock-webhook-secret-dev"),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -26,6 +30,7 @@ export function getEnv(): Env {
     MONGODB_URI: process.env.MONGODB_URI,
     APP_BASE_URL: process.env.APP_BASE_URL,
     PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER,
+    MOCK_WEBHOOK_SECRET: process.env.MOCK_WEBHOOK_SECRET,
   });
 
   if (!parsed.success) {
