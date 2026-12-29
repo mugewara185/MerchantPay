@@ -181,8 +181,25 @@ export async function updateOrder(
     return mapOrderToDto(existing);
   }
 
-  const updated = await updateOrderById(id, updatePayload);
+  const requiresStatusGuard =
+    updatePayload.status !== undefined || updatePayload.items !== undefined;
+  const expectedStatus = requiresStatusGuard ? existing.status : undefined;
+
+  const updated = await updateOrderById(id, updatePayload, expectedStatus);
   if (!updated) {
+    if (expectedStatus !== undefined) {
+      const latest = await findOrderById(id);
+      if (!latest) {
+        throw new NotFoundError("Order not found");
+      }
+      throw new ConflictError(
+        `Order status changed concurrently (expected ${expectedStatus}, found ${latest.status}). Please refresh and try again.`,
+        {
+          expectedStatus,
+          currentStatus: latest.status,
+        },
+      );
+    }
     throw new NotFoundError("Order not found");
   }
 

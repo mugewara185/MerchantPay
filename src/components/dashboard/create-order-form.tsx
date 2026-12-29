@@ -18,18 +18,49 @@ interface CreateOrderFormProps {
   onGoToCustomers: () => void;
 }
 
-function parseCents(dollarsText: string): number {
-  const parsed = Number(dollarsText);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    return 0;
+type ParseCentsResult =
+  | { ok: true; cents: number }
+  | { ok: false; error: string };
+
+const SGD_AMOUNT_PATTERN = /^\d+(?:\.\d{1,2})?$/;
+
+function parseSgdDollarsToCents(dollarsText: string): ParseCentsResult {
+  const trimmed = dollarsText.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Unit price is required." };
   }
-  return Math.round(parsed * 100);
+
+  if (trimmed.startsWith("-")) {
+    return { ok: false, error: "Unit price cannot be negative." };
+  }
+
+  if (!SGD_AMOUNT_PATTERN.test(trimmed)) {
+    return {
+      ok: false,
+      error: "Enter a valid SGD amount with at most 2 decimal places (e.g. 12.50).",
+    };
+  }
+
+  const [wholePart, fracPart = ""] = trimmed.split(".");
+  const cents =
+    Number.parseInt(wholePart, 10) * 100 +
+    Number.parseInt(fracPart.padEnd(2, "0"), 10);
+
+  if (!Number.isSafeInteger(cents) || cents > 100_000_000) {
+    return { ok: false, error: "Unit price exceeds maximum allowed amount." };
+  }
+
+  return { ok: true, cents };
 }
 
-function parseQuantity(qtyText: string): number {
-  const parsed = Number.parseInt(qtyText, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) {
-    return 1;
+function parseQuantity(qtyText: string): number | null {
+  const trimmed = qtyText.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1000) {
+    return null;
   }
   return parsed;
 }
@@ -50,10 +81,14 @@ export function CreateOrderForm({
 
   const effectiveCustomerId = customerId || customers[0]?.id || "";
 
-  const estimatedTotalCents = items.reduce((sum, item) => {
+  const estimatedTotalCents = items.reduce<number | null>((sum, item) => {
+    if (sum === null) return null;
     const qty = parseQuantity(item.quantity);
-    const unitCents = parseCents(item.unitPriceDollars);
-    return sum + qty * unitCents;
+    const price = parseSgdDollarsToCents(item.unitPriceDollars);
+    if (qty === null || !price.ok) {
+      return null;
+    }
+    return sum + qty * price.cents;
   }, 0);
 
   function addLineItem() {
@@ -86,15 +121,37 @@ export function CreateOrderForm({
       return;
     }
 
-    const preparedItems = items.map((item) => ({
-      itemName: item.itemName.trim(),
-      quantity: parseQuantity(item.quantity),
-      unitPriceCents: parseCents(item.unitPriceDollars),
-    }));
+    const preparedItems: Array<{
+      itemName: string;
+      quantity: number;
+      unitPriceCents: number;
+    }> = [];
 
-    if (preparedItems.some((item) => item.itemName.length === 0)) {
-      setError("Every order item must have a name.");
-      return;
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx];
+      const itemName = item.itemName.trim();
+      if (!itemName) {
+        setError(`Item ${idx + 1}: Name is required.`);
+        return;
+      }
+
+      const qty = parseQuantity(item.quantity);
+      if (qty === null) {
+        setError(`Item ${idx + 1}: Quantity must be an integer between 1 and 1000.`);
+        return;
+      }
+
+      const price = parseSgdDollarsToCents(item.unitPriceDollars);
+      if (!price.ok) {
+        setError(`Item ${idx + 1}: ${price.error}`);
+        return;
+      }
+
+      preparedItems.push({
+        itemName,
+        quantity: qty,
+        unitPriceCents: price.cents,
+      });
     }
 
     setSubmitting(true);
@@ -204,8 +261,10 @@ export function CreateOrderForm({
           </div>
 
           {items.map((item, idx) => {
+            const qty = parseQuantity(item.quantity);
+            const price = parseSgdDollarsToCents(item.unitPriceDollars);
             const linePreview =
-              parseQuantity(item.quantity) * parseCents(item.unitPriceDollars);
+              qty !== null && price.ok ? qty * price.cents : null;
             return (
               <div key={idx} className="item-row">
                 <div className="field item-name-field">
@@ -248,10 +307,10 @@ export function CreateOrderForm({
                   </label>
                   <input
                     id={`item-price-${idx}`}
-                    type="number"
-                    min={0}
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     className="input"
+                    placeholder="0.00"
                     value={item.unitPriceDollars}
                     onChange={(e) =>
                       updateLineItem(idx, "unitPriceDollars", e.target.value)
@@ -260,7 +319,7 @@ export function CreateOrderForm({
                   />
                 </div>
                 <div className="item-line-total">
-                  {formatSgdFromCents(linePreview)}
+                  {linePreview !== null ? formatSgdFromCents(linePreview) : "—"}
                 </div>
                 <button
                   type="button"
@@ -295,7 +354,9 @@ export function CreateOrderForm({
           <div>
             <span className="muted-text">Estimated Total: </span>
             <strong className="total-preview">
-              {formatSgdFromCents(estimatedTotalCents)}
+              {estimatedTotalCents !== null
+                ? formatSgdFromCents(estimatedTotalCents)
+                : "—"}
             </strong>
           </div>
           <button

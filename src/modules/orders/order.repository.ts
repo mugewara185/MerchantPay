@@ -174,8 +174,14 @@ export interface UpdateOrderPersistenceData {
 export async function updateOrderById(
   id: string,
   data: UpdateOrderPersistenceData,
+  expectedStatus?: OrderStatus,
 ): Promise<OrderWithCustomerDocument | null> {
   await connectToDatabase();
+
+  const filter: Record<string, unknown> = { _id: id };
+  if (expectedStatus !== undefined) {
+    filter.status = expectedStatus;
+  }
 
   const setFields: Record<string, unknown> = {};
   const unsetFields: Record<string, 1> = {};
@@ -194,8 +200,8 @@ export async function updateOrderById(
     setFields.notes = data.notes;
   }
 
-  const updated = await OrderModel.findByIdAndUpdate(
-    id,
+  const updated = await OrderModel.findOneAndUpdate(
+    filter,
     {
       ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
       ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
