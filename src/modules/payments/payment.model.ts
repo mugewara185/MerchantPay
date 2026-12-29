@@ -75,6 +75,11 @@ const paymentSchema = new Schema(
       required: false,
       trim: true,
     },
+    checkoutUrl: {
+      type: String,
+      required: false,
+      trim: true,
+    },
     expiresAt: {
       type: Date,
       required: false,

@@ -89,8 +89,10 @@ export async function getPublicCheckout(token: string): Promise<Response> {
   }
 }
 
-export async function postMockPaymentWebhook(
+async function parseWebhookAndProcess(
   request: Request,
+  providerId: string,
+  options?: { updateOrderOnPaid?: boolean },
 ): Promise<Response> {
   try {
     const rawBody = await request.text();
@@ -99,9 +101,28 @@ export async function postMockPaymentWebhook(
       headers[key] = value;
     });
 
-    const result = await processProviderWebhook("mock", headers, rawBody);
+    const result = await processProviderWebhook(
+      providerId,
+      headers,
+      rawBody,
+      options,
+    );
     return ok(result);
   } catch (error) {
     return handleApiError(error);
   }
+}
+
+export async function postMockPaymentWebhook(
+  request: Request,
+): Promise<Response> {
+  return parseWebhookAndProcess(request, "mock");
+}
+
+export async function postHitPayPaymentWebhook(
+  request: Request,
+): Promise<Response> {
+  return parseWebhookAndProcess(request, "hitpay", {
+    updateOrderOnPaid: true,
+  });
 }

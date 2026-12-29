@@ -15,6 +15,7 @@ import {
 } from "@/lib/validation/common";
 import { findPrimaryMerchant } from "@/modules/merchants/merchant.repository";
 import { findOrderById } from "@/modules/orders/order.repository";
+import { updateOrder } from "@/modules/orders/order.service";
 import {
   buildPaymentUrl,
   generateCheckoutToken,
@@ -163,10 +164,20 @@ export async function createOrderPayment(
     amountCents: order.totalAmountCents,
     currency: DEFAULT_CURRENCY,
     paymentMethod: input.paymentMethod,
+    purpose: `MerchantPay Order ${order.orderReference}`,
   });
 
-  const rawToken = generateCheckoutToken();
-  const checkoutTokenHash = hashCheckoutToken(rawToken);
+  let checkoutTokenHash: string | undefined;
+  let paymentUrl: string;
+
+  if (providerResult.checkoutUrl) {
+    paymentUrl = providerResult.checkoutUrl;
+  } else {
+    const rawToken = generateCheckoutToken();
+    checkoutTokenHash = hashCheckoutToken(rawToken);
+    paymentUrl = buildPaymentUrl(getEnv().APP_BASE_URL, rawToken);
+  }
+
   const expiresAt =
     providerResult.expiresAt ??
     new Date(Date.now() + DEFAULT_CHECKOUT_EXPIRY_MINUTES * 60 * 1000);
@@ -186,14 +197,17 @@ export async function createOrderPayment(
       ...(providerResult.metadata
         ? { providerMetadata: providerResult.metadata }
         : {}),
-      checkoutTokenHash,
+      ...(checkoutTokenHash ? { checkoutTokenHash } : {}),
+      ...(providerResult.checkoutUrl
+        ? { checkoutUrl: providerResult.checkoutUrl }
+        : {}),
       expiresAt,
     });
 
     const dto = mapPaymentToDto(created);
     return {
       ...dto,
-      paymentUrl: buildPaymentUrl(getEnv().APP_BASE_URL, rawToken),
+      paymentUrl,
     };
   } catch (error) {
     if (isDuplicateKeyError(error)) {
@@ -357,6 +371,7 @@ export async function processProviderWebhook(
   providerId: string,
   headers: Record<string, string | undefined>,
   rawBody: string,
+  options?: { updateOrderOnPaid?: boolean },
 ): Promise<WebhookProcessingResult> {
   const provider = getConfiguredPaymentProvider(providerId);
   const verification = await provider.verifyWebhookNotification({
@@ -396,8 +411,11 @@ export async function processProviderWebhook(
     return buildDuplicateResult(existingEvent, incomingReplayCheck);
   }
 
+  let result: WebhookProcessingResult;
+  let associatedOrderId: string | undefined;
+
   try {
-    return await runInMongoTransaction(async (session) => {
+    result = await runInMongoTransaction(async (session) => {
       const txExistingEvent = await findPaymentEventByProviderEventId(
         provider.providerId,
         verification.eventId!,
@@ -414,6 +432,24 @@ export async function processProviderWebhook(
       );
       if (!payment) {
         throw new NotFoundError("Payment not found for provider reference");
+      }
+
+      associatedOrderId = payment.orderId.toString();
+
+      if (verification.orderReference !== undefined) {
+        const order = await findOrderById(associatedOrderId);
+        if (!order) {
+          throw new NotFoundError("Associated order not found");
+        }
+        if (order.orderReference !== verification.orderReference) {
+          throw new ConflictError(
+            "Webhook order reference does not match persisted order",
+            {
+              expectedOrderReference: order.orderReference,
+              receivedOrderReference: verification.orderReference,
+            },
+          );
+        }
       }
 
       if (
@@ -452,7 +488,7 @@ export async function processProviderWebhook(
       await createPaymentEventRecord(
         {
           paymentId: payment._id.toString(),
-          orderId: payment.orderId.toString(),
+          orderId: associatedOrderId,
           provider: provider.providerId,
           providerEventId: verification.eventId!,
           providerReference: verification.providerReference!,
@@ -513,4 +549,21 @@ export async function processProviderWebhook(
     }
     throw error;
   }
+
+  if (
+    options?.updateOrderOnPaid &&
+    result.processed &&
+    result.status === "PAID" &&
+    associatedOrderId
+  ) {
+    const order = await findOrderById(associatedOrderId);
+    if (order && order.status === "AWAITING_PAYMENT") {
+      await updateOrder(associatedOrderId, {
+        status: "COMPLETED",
+        notes: undefined,
+      });
+    }
+  }
+
+  return result;
 }

@@ -26,7 +26,8 @@ export interface CreatePaymentPersistenceData {
   providerStatus: string;
   paymentMethod: PaymentMethod;
   providerMetadata?: Record<string, unknown>;
-  checkoutTokenHash: string;
+  checkoutTokenHash?: string;
+  checkoutUrl?: string;
   expiresAt?: Date;
 }
 
@@ -49,7 +50,10 @@ export async function createPaymentRecord(
     ...(data.providerMetadata
       ? { providerMetadata: data.providerMetadata }
       : {}),
-    checkoutTokenHash: data.checkoutTokenHash,
+    ...(data.checkoutTokenHash
+      ? { checkoutTokenHash: data.checkoutTokenHash }
+      : {}),
+    ...(data.checkoutUrl ? { checkoutUrl: data.checkoutUrl } : {}),
     ...(data.expiresAt ? { expiresAt: data.expiresAt } : {}),
   });
 

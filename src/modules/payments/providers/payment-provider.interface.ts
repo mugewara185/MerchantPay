@@ -11,12 +11,14 @@ export interface CreateProviderPaymentInput {
   amountCents: number;
   currency: "SGD";
   paymentMethod: PaymentMethod;
+  purpose?: string;
 }
 
 export interface CreateProviderPaymentResult {
   provider: string;
   providerReference: string;
   providerStatus: string;
+  checkoutUrl?: string;
   expiresAt?: Date;
   simulated: boolean;
   metadata?: Record<string, unknown>;
@@ -46,6 +48,7 @@ export interface VerifyWebhookNotificationResult {
   mappedStatus?: PaymentStatus;
   amountCents?: number;
   currency?: string;
+  orderReference?: string;
   paidAt?: Date;
   metadata?: Record<string, unknown>;
   reason?: string;
