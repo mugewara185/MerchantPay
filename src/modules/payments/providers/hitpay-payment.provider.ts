@@ -193,9 +193,9 @@ export class HitPayPaymentProvider implements PaymentProvider {
     if (!response.ok) {
       const errorMessage =
         typeof parsedJson === "object" &&
-        parsedJson !== null &&
-        "message" in parsedJson &&
-        typeof (parsedJson as { message?: unknown }).message === "string"
+          parsedJson !== null &&
+          "message" in parsedJson &&
+          typeof (parsedJson as { message?: unknown }).message === "string"
           ? (parsedJson as { message: string }).message
           : `HitPay API returned HTTP ${response.status}`;
 
@@ -423,10 +423,13 @@ export class HitPayPaymentProvider implements PaymentProvider {
     }
 
     const failedPayment = nestedPayments[0];
+    const updatedSuffix = parsed.data.updated_at?.trim()
+      ? `:${parsed.data.updated_at.trim()}`
+      : "";
     return {
       verified: true,
       provider: this.providerId,
-      eventId: `payment_request.failed:${parsed.data.id}:${referenceNumber}`,
+      eventId: `payment_request.failed:${parsed.data.id}:${referenceNumber}${updatedSuffix}`,
       providerReference: parsed.data.id,
       providerStatus: parsed.data.status,
       mappedStatus: "FAILED",
