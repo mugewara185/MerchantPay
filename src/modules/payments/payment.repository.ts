@@ -21,6 +21,7 @@ export interface CreatePaymentPersistenceData {
   providerStatus: string;
   paymentMethod: PaymentMethod;
   providerMetadata?: Record<string, unknown>;
+  checkoutTokenHash: string;
   expiresAt?: Date;
 }
 
@@ -43,6 +44,7 @@ export async function createPaymentRecord(
     ...(data.providerMetadata
       ? { providerMetadata: data.providerMetadata }
       : {}),
+    checkoutTokenHash: data.checkoutTokenHash,
     ...(data.expiresAt ? { expiresAt: data.expiresAt } : {}),
   });
 
@@ -54,6 +56,13 @@ export async function findPaymentById(
 ): Promise<PaymentDocument | null> {
   await connectToDatabase();
   return PaymentModel.findById(paymentId).lean();
+}
+
+export async function findPaymentByCheckoutTokenHash(
+  checkoutTokenHash: string,
+): Promise<PaymentDocument | null> {
+  await connectToDatabase();
+  return PaymentModel.findOne({ checkoutTokenHash }).lean();
 }
 
 export async function findPendingPaymentByOrderId(

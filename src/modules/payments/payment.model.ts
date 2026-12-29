@@ -70,6 +70,11 @@ const paymentSchema = new Schema(
       type: Schema.Types.Mixed,
       required: false,
     },
+    checkoutTokenHash: {
+      type: String,
+      required: false,
+      trim: true,
+    },
     expiresAt: {
       type: Date,
       required: false,
@@ -86,6 +91,10 @@ const paymentSchema = new Schema(
 
 paymentSchema.index({ orderId: 1, createdAt: -1 });
 paymentSchema.index({ provider: 1, providerReference: 1 }, { unique: true });
+paymentSchema.index(
+  { checkoutTokenHash: 1 },
+  { unique: true, sparse: true },
+);
 paymentSchema.index(
   { orderId: 1 },
   {

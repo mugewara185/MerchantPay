@@ -38,6 +38,12 @@ export class ConflictError extends AppError {
   }
 }
 
+export class GoneError extends AppError {
+  constructor(message = "Resource is no longer available", details?: unknown) {
+    super(410, "PAYMENT_LINK_UNAVAILABLE", message, details);
+  }
+}
+
 export class DatabaseUnavailableError extends AppError {
   constructor(
     message = "Database is currently unavailable. Please try again shortly.",

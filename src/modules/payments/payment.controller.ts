@@ -6,6 +6,7 @@ import {
   parseSearchParams,
 } from "@/lib/api/response";
 import {
+  checkoutTokenParamSchema,
   createPaymentSchema,
   listOrderPaymentsQuerySchema,
   orderIdForPaymentParamSchema,
@@ -14,6 +15,7 @@ import {
 import {
   createOrderPayment,
   getPaymentById as fetchPaymentById,
+  getPublicCheckoutByToken,
   listPaymentsForOrder,
 } from "@/modules/payments/payment.service";
 
@@ -66,6 +68,16 @@ export async function getPaymentById(paymentId: string): Promise<Response> {
     const params = paymentIdParamSchema.parse({ paymentId });
     const payment = await fetchPaymentById(params.paymentId);
     return ok(payment);
+  } catch (error) {
+    return handleApiError(error);
+  }
+}
+
+export async function getPublicCheckout(token: string): Promise<Response> {
+  try {
+    const params = checkoutTokenParamSchema.parse({ token });
+    const checkout = await getPublicCheckoutByToken(params.token);
+    return ok(checkout);
   } catch (error) {
     return handleApiError(error);
   }

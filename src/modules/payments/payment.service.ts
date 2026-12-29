@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 
-import { ConflictError, NotFoundError } from "@/lib/api/errors";
+import { ConflictError, GoneError, NotFoundError } from "@/lib/api/errors";
+import { getEnv } from "@/lib/env";
 import { DEFAULT_CURRENCY } from "@/lib/money/sgd";
 import {
   buildPaginationMeta,
@@ -8,20 +9,28 @@ import {
 } from "@/lib/validation/common";
 import { findPrimaryMerchant } from "@/modules/merchants/merchant.repository";
 import { findOrderById } from "@/modules/orders/order.repository";
+import {
+  buildPaymentUrl,
+  generateCheckoutToken,
+  hashCheckoutToken,
+} from "@/modules/payments/checkout-token";
 import type {
   PaymentDocument,
   PaymentStatus,
 } from "@/modules/payments/payment.model";
 import {
   createPaymentRecord,
+  findPaymentByCheckoutTokenHash,
   findPaymentById,
   findPaymentsByOrderPaginated,
   findPendingPaymentByOrderId,
 } from "@/modules/payments/payment.repository";
 import type {
+  CreatedPaymentDto,
   CreatePaymentInput,
   ListOrderPaymentsQuery,
   PaymentDto,
+  PublicCheckoutDto,
 } from "@/modules/payments/payment.schema";
 import { getConfiguredPaymentProvider } from "@/modules/payments/providers/payment-provider.registry";
 
@@ -99,10 +108,12 @@ function mapPaymentToDto(doc: PaymentDocument): PaymentDto {
   };
 }
 
+const DEFAULT_CHECKOUT_EXPIRY_MINUTES = 30;
+
 export async function createOrderPayment(
   orderId: string,
   input: CreatePaymentInput,
-): Promise<PaymentDto> {
+): Promise<CreatedPaymentDto> {
   const order = await findOrderById(orderId);
   if (!order) {
     throw new NotFoundError("Order not found");
@@ -143,6 +154,12 @@ export async function createOrderPayment(
     paymentMethod: input.paymentMethod,
   });
 
+  const rawToken = generateCheckoutToken();
+  const checkoutTokenHash = hashCheckoutToken(rawToken);
+  const expiresAt =
+    providerResult.expiresAt ??
+    new Date(Date.now() + DEFAULT_CHECKOUT_EXPIRY_MINUTES * 60 * 1000);
+
   try {
     const created = await createPaymentRecord({
       _id: paymentObjectId,
@@ -158,12 +175,15 @@ export async function createOrderPayment(
       ...(providerResult.metadata
         ? { providerMetadata: providerResult.metadata }
         : {}),
-      ...(providerResult.expiresAt
-        ? { expiresAt: providerResult.expiresAt }
-        : {}),
+      checkoutTokenHash,
+      expiresAt,
     });
 
-    return mapPaymentToDto(created);
+    const dto = mapPaymentToDto(created);
+    return {
+      ...dto,
+      paymentUrl: buildPaymentUrl(getEnv().APP_BASE_URL, rawToken),
+    };
   } catch (error) {
     if (isDuplicateKeyError(error)) {
       throw new ConflictError(
@@ -172,6 +192,67 @@ export async function createOrderPayment(
     }
     throw error;
   }
+}
+
+export async function getPublicCheckoutByToken(
+  rawToken: string,
+): Promise<PublicCheckoutDto> {
+  const tokenHash = hashCheckoutToken(rawToken);
+  const payment = await findPaymentByCheckoutTokenHash(tokenHash);
+
+  if (!payment) {
+    throw new NotFoundError("Payment link not found");
+  }
+
+  const isExpired =
+    payment.status === "EXPIRED" ||
+    (payment.status === "PENDING" &&
+      payment.expiresAt !== undefined &&
+      payment.expiresAt !== null &&
+      new Date(payment.expiresAt).getTime() <= Date.now());
+
+  if (isExpired) {
+    throw new GoneError("This payment link has expired");
+  }
+
+  if (
+    payment.status === "CANCELLED" ||
+    payment.status === "FAILED" ||
+    payment.status === "REFUNDED"
+  ) {
+    throw new GoneError(
+      `This payment link is no longer available (status: ${payment.status})`,
+    );
+  }
+
+  const [order, merchant] = await Promise.all([
+    findOrderById(payment.orderId.toString()),
+    findPrimaryMerchant(),
+  ]);
+
+  if (!order || order.status === "CANCELLED") {
+    throw new GoneError("This payment link is no longer available");
+  }
+
+  return {
+    orderReference: order.orderReference,
+    merchantDisplayName: merchant?.displayName ?? "MerchantPay Bakery",
+    items: order.items.map((item) => ({
+      itemName: item.itemName,
+      quantity: item.quantity,
+      unitPriceCents: item.unitPriceCents,
+      lineTotalCents: item.lineTotalCents,
+    })),
+    subtotalCents: order.subtotalCents,
+    totalAmountCents: payment.amountCents,
+    currency: payment.currency === "SGD" ? "SGD" : DEFAULT_CURRENCY,
+    paymentStatus: payment.status,
+    paymentMethod: payment.paymentMethod,
+    simulated: payment.provider === "mock",
+    ...(payment.expiresAt
+      ? { expiresAt: new Date(payment.expiresAt).toISOString() }
+      : {}),
+  };
 }
 
 export async function getPaymentById(paymentId: string): Promise<PaymentDto> {
