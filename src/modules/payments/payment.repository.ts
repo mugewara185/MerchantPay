@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 
+import { AppError } from "@/lib/api/errors";
 import { connectToDatabase } from "@/lib/db/mongoose";
 import {
   PaymentEventModel,
@@ -72,17 +73,23 @@ export async function findPaymentByCheckoutTokenHash(
 export async function findPaymentByProviderReference(
   provider: string,
   providerReference: string,
+  session?: mongoose.ClientSession,
 ): Promise<PaymentDocument | null> {
   await connectToDatabase();
-  return PaymentModel.findOne({ provider, providerReference }).lean();
+  return PaymentModel.findOne({ provider, providerReference })
+    .session(session ?? null)
+    .lean();
 }
 
 export async function findPaymentEventByProviderEventId(
   provider: string,
   providerEventId: string,
+  session?: mongoose.ClientSession,
 ): Promise<PaymentEventDocument | null> {
   await connectToDatabase();
-  return PaymentEventModel.findOne({ provider, providerEventId }).lean();
+  return PaymentEventModel.findOne({ provider, providerEventId })
+    .session(session ?? null)
+    .lean();
 }
 
 export interface CreatePaymentEventData {
@@ -101,15 +108,55 @@ export interface CreatePaymentEventData {
 
 export async function createPaymentEventRecord(
   data: CreatePaymentEventData,
+  session?: mongoose.ClientSession,
 ): Promise<PaymentEventDocument> {
   await connectToDatabase();
-  const created = await PaymentEventModel.create(data);
+  const [created] = await PaymentEventModel.create([data], {
+    ...(session ? { session } : {}),
+  });
   return created.toObject();
 }
 
-export async function deletePaymentEventById(eventId: string): Promise<void> {
+function isTransactionUnsupportedError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  if (code === 20) {
+    return true;
+  }
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("replica set") ||
+    message.includes("transactions are not supported") ||
+    message.includes("transaction numbers are only allowed")
+  );
+}
+
+export async function runInMongoTransaction<T>(
+  work: (session: mongoose.ClientSession) => Promise<T>,
+): Promise<T> {
   await connectToDatabase();
-  await PaymentEventModel.deleteOne({ _id: eventId });
+  const session = await mongoose.startSession();
+
+  try {
+    let result!: T;
+    await session.withTransaction(async () => {
+      result = await work(session);
+    });
+    return result;
+  } catch (error) {
+    if (isTransactionUnsupportedError(error)) {
+      throw new AppError(
+        503,
+        "TRANSACTIONS_UNSUPPORTED",
+        "MongoDB transactions are required for atomic webhook processing and are not supported by this standalone MongoDB deployment. Use a replica set or MongoDB Atlas.",
+      );
+    }
+    throw error;
+  } finally {
+    await session.endSession();
+  }
 }
 
 export async function findPendingPaymentByOrderId(
@@ -149,6 +196,7 @@ export async function updatePaymentStatusConditionally(
     paidAt?: Date;
     providerMetadata?: Record<string, unknown>;
   },
+  session?: mongoose.ClientSession,
 ): Promise<PaymentDocument | null> {
   await connectToDatabase();
 
@@ -169,6 +217,6 @@ export async function updatePaymentStatusConditionally(
   return PaymentModel.findOneAndUpdate(
     { _id: paymentId, status: expectedStatus },
     { $set: setFields },
-    { new: true, runValidators: true },
+    { new: true, runValidators: true, ...(session ? { session } : {}) },
   ).lean();
 }
