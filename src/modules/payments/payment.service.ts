@@ -14,8 +14,10 @@ import {
   type PaginationMeta,
 } from "@/lib/validation/common";
 import { findPrimaryMerchant } from "@/modules/merchants/merchant.repository";
-import { findOrderById } from "@/modules/orders/order.repository";
-import { updateOrder } from "@/modules/orders/order.service";
+import {
+  findOrderById,
+  updateOrderById,
+} from "@/modules/orders/order.repository";
 import {
   buildPaymentUrl,
   generateCheckoutToken,
@@ -411,11 +413,8 @@ export async function processProviderWebhook(
     return buildDuplicateResult(existingEvent, incomingReplayCheck);
   }
 
-  let result: WebhookProcessingResult;
-  let associatedOrderId: string | undefined;
-
   try {
-    result = await runInMongoTransaction(async (session) => {
+    return await runInMongoTransaction(async (session) => {
       const txExistingEvent = await findPaymentEventByProviderEventId(
         provider.providerId,
         verification.eventId!,
@@ -434,22 +433,23 @@ export async function processProviderWebhook(
         throw new NotFoundError("Payment not found for provider reference");
       }
 
-      associatedOrderId = payment.orderId.toString();
+      const associatedOrderId = payment.orderId.toString();
+      const order = await findOrderById(associatedOrderId, session);
+      if (!order) {
+        throw new NotFoundError("Associated order not found");
+      }
 
-      if (verification.orderReference !== undefined) {
-        const order = await findOrderById(associatedOrderId);
-        if (!order) {
-          throw new NotFoundError("Associated order not found");
-        }
-        if (order.orderReference !== verification.orderReference) {
-          throw new ConflictError(
-            "Webhook order reference does not match persisted order",
-            {
-              expectedOrderReference: order.orderReference,
-              receivedOrderReference: verification.orderReference,
-            },
-          );
-        }
+      if (
+        verification.orderReference !== undefined &&
+        order.orderReference !== verification.orderReference
+      ) {
+        throw new ConflictError(
+          "Webhook order reference does not match persisted order",
+          {
+            expectedOrderReference: order.orderReference,
+            receivedOrderReference: verification.orderReference,
+          },
+        );
       }
 
       if (
@@ -525,6 +525,24 @@ export async function processProviderWebhook(
         );
       }
 
+      if (
+        options?.updateOrderOnPaid &&
+        updatedPayment.status === "PAID" &&
+        order.status === "AWAITING_PAYMENT"
+      ) {
+        const updatedOrder = await updateOrderById(
+          associatedOrderId,
+          { status: "COMPLETED" },
+          "AWAITING_PAYMENT",
+          session,
+        );
+        if (!updatedOrder) {
+          throw new ConflictError(
+            "Order status changed concurrently before COMPLETED could be applied",
+          );
+        }
+      }
+
       return {
         processed: true,
         duplicate: false,
@@ -549,21 +567,4 @@ export async function processProviderWebhook(
     }
     throw error;
   }
-
-  if (
-    options?.updateOrderOnPaid &&
-    result.processed &&
-    result.status === "PAID" &&
-    associatedOrderId
-  ) {
-    const order = await findOrderById(associatedOrderId);
-    if (order && order.status === "AWAITING_PAYMENT") {
-      await updateOrder(associatedOrderId, {
-        status: "COMPLETED",
-        notes: undefined,
-      });
-    }
-  }
-
-  return result;
 }

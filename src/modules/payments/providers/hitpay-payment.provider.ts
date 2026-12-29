@@ -14,6 +14,8 @@ import type {
 } from "@/modules/payments/providers/payment-provider.interface";
 
 const HITPAY_SIGNATURE_HEADER = "hitpay-signature";
+const HITPAY_EVENT_OBJECT_HEADER = "hitpay-event-object";
+const HITPAY_EVENT_TYPE_HEADER = "hitpay-event-type";
 const HITPAY_TIMEOUT_MS = 15_000;
 
 const hitPayCreateResponseSchema = z.object({
@@ -317,6 +319,31 @@ export class HitPayPaymentProvider implements PaymentProvider {
       };
     }
 
+    const eventObject = getHeaderCaseInsensitive(
+      input.headers,
+      HITPAY_EVENT_OBJECT_HEADER,
+    )
+      ?.trim()
+      .toLowerCase();
+    const eventType = getHeaderCaseInsensitive(
+      input.headers,
+      HITPAY_EVENT_TYPE_HEADER,
+    )
+      ?.trim()
+      .toLowerCase();
+
+    if (
+      eventObject !== "payment_request" ||
+      (eventType !== "completed" && eventType !== "failed")
+    ) {
+      return {
+        verified: false,
+        provider: this.providerId,
+        reason:
+          "Unsupported or missing Hitpay-Event-Object / Hitpay-Event-Type headers.",
+      };
+    }
+
     const parsed = hitPayWebhookPayloadSchema.safeParse(rawJson);
     if (!parsed.success) {
       return {
@@ -327,11 +354,20 @@ export class HitPayPaymentProvider implements PaymentProvider {
     }
 
     const normalizedStatus = parsed.data.status.trim().toLowerCase();
-    if (normalizedStatus !== "completed" && normalizedStatus !== "failed") {
+    if (normalizedStatus !== eventType) {
       return {
         verified: false,
         provider: this.providerId,
-        reason: `Unsupported HitPay webhook status: ${parsed.data.status}`,
+        reason: `HitPay payload status (${parsed.data.status}) does not match Hitpay-Event-Type (${eventType}).`,
+      };
+    }
+
+    const referenceNumber = parsed.data.reference_number?.trim();
+    if (!referenceNumber) {
+      return {
+        verified: false,
+        provider: this.providerId,
+        reason: "HitPay webhook payload is missing reference_number.",
       };
     }
 
@@ -348,17 +384,16 @@ export class HitPayPaymentProvider implements PaymentProvider {
     const nestedPayments = parsed.data.payments ?? [];
 
     if (normalizedStatus === "completed") {
-      const succeededPayment = nestedPayments.find((p) => {
-        const s = p.status.trim().toLowerCase();
-        return s === "succeeded" || s === "completed";
-      });
+      const succeededPayment = nestedPayments.find(
+        (p) => p.status.trim().toLowerCase() === "succeeded",
+      );
 
       if (!succeededPayment) {
         return {
           verified: false,
           provider: this.providerId,
           reason:
-            "HitPay completed webhook did not include a succeeded nested payment.",
+            "HitPay completed webhook did not include a nested payment with status 'succeeded'.",
         };
       }
 
@@ -370,19 +405,19 @@ export class HitPayPaymentProvider implements PaymentProvider {
       return {
         verified: true,
         provider: this.providerId,
-        eventId: `hitpay:${parsed.data.id}:${succeededPayment.id}:completed`,
+        eventId: `payment_request.completed:${parsed.data.id}:${referenceNumber}`,
         providerReference: parsed.data.id,
         providerStatus: parsed.data.status,
         mappedStatus: "PAID",
         amountCents,
         currency: normalizedCurrency,
-        orderReference: parsed.data.reference_number ?? undefined,
+        orderReference: referenceNumber,
         paidAt,
         metadata: {
           hitpayRequestId: parsed.data.id,
           hitpayPaymentId: succeededPayment.id,
           paymentType: succeededPayment.payment_type,
-          referenceNumber: parsed.data.reference_number ?? undefined,
+          referenceNumber,
         },
       };
     }
@@ -391,17 +426,17 @@ export class HitPayPaymentProvider implements PaymentProvider {
     return {
       verified: true,
       provider: this.providerId,
-      eventId: `hitpay:${parsed.data.id}:${failedPayment?.id ?? "request"}:failed`,
+      eventId: `payment_request.failed:${parsed.data.id}:${referenceNumber}`,
       providerReference: parsed.data.id,
       providerStatus: parsed.data.status,
       mappedStatus: "FAILED",
       amountCents,
       currency: normalizedCurrency,
-      orderReference: parsed.data.reference_number ?? undefined,
+      orderReference: referenceNumber,
       metadata: {
         hitpayRequestId: parsed.data.id,
         ...(failedPayment ? { hitpayPaymentId: failedPayment.id } : {}),
-        referenceNumber: parsed.data.reference_number ?? undefined,
+        referenceNumber,
       },
     };
   }

@@ -123,9 +123,11 @@ export async function createOrderRecord(
 
 export async function findOrderById(
   id: string,
+  session?: mongoose.ClientSession,
 ): Promise<OrderWithCustomerDocument | null> {
   await connectToDatabase();
   const doc = await OrderModel.findById(id)
+    .session(session ?? null)
     .populate("customerId", "name mobileNumber email")
     .lean();
 
@@ -175,6 +177,7 @@ export async function updateOrderById(
   id: string,
   data: UpdateOrderPersistenceData,
   expectedStatus?: OrderStatus,
+  session?: mongoose.ClientSession,
 ): Promise<OrderWithCustomerDocument | null> {
   await connectToDatabase();
 
@@ -206,7 +209,7 @@ export async function updateOrderById(
       ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
       ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
     },
-    { new: true, runValidators: true },
+    { new: true, runValidators: true, ...(session ? { session } : {}) },
   )
     .populate("customerId", "name mobileNumber email")
     .lean();
