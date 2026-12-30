@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 import { connectToDatabase } from "@/lib/db/mongoose";
 import type { CalculatedOrderItem } from "@/lib/money/sgd";
+import "@/modules/customers/customer.model";
 import {
   OrderCounterModel,
   OrderModel,
